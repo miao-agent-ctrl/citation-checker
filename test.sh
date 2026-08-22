@@ -48,6 +48,17 @@ check_contains \
     "https://this-domain-should-not-exist-abc123xyz.invalid/" \
     "任何文字"
 
+# Requires the render fallback: static fetch of this page extracts almost
+# no text (the quotes only exist in an inline script tag), so this only
+# passes if `playwright` is installed and a CDP browser is reachable at
+# CITATION_CHECKER_CDP_URL (default localhost:9222). Without either, this
+# is expected to FAIL with no_match rather than crash — see README.
+check_contains \
+    "JS-rendered page, claim only present after JS runs -> matches (render fallback)" \
+    "matches" \
+    "https://quotes.toscrape.com/js/" \
+    "The world as we have created it is a process of our thinking"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

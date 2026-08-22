@@ -15,6 +15,7 @@ see README.md "Limitations" before trusting a verdict.
 """
 
 import argparse
+import os
 import re
 import sys
 from html.parser import HTMLParser
@@ -23,6 +24,12 @@ import requests
 
 TIMEOUT_SECONDS = 10
 USER_AGENT = "citation-checker/0.1 (+https://github.com/miao-agent-ctrl/citation-checker)"
+
+# Below this many normalized (whitespace/punctuation-stripped) characters,
+# a static fetch is treated as a likely JS-rendered shell rather than a
+# genuinely short page, and worth a render-fallback attempt.
+RENDER_FALLBACK_MIN_CHARS = 150
+DEFAULT_CDP_URL = "http://localhost:9222"
 
 
 class _TextExtractor(HTMLParser):
@@ -66,6 +73,39 @@ def html_to_text(html):
     extractor = _TextExtractor()
     extractor.feed(html)
     return extractor.get_text()
+
+
+def render_fetch(url, cdp_url=None, timeout_ms=15000):
+    """Fetch a URL's fully rendered visible text via an already-running,
+    CDP-reachable Chromium, for pages whose real content only appears after
+    client-side JavaScript runs.
+
+    This is an optional enhancement, not a hard dependency: the tool never
+    launches or manages a browser itself, so if the `playwright` package
+    isn't installed or nothing is listening on the CDP endpoint, this just
+    returns None and callers fall back to the static-fetch result.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None
+
+    cdp_url = cdp_url or os.environ.get("CITATION_CHECKER_CDP_URL", DEFAULT_CDP_URL)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = context.new_page()
+            try:
+                page.goto(url, timeout=timeout_ms, wait_until="networkidle")
+                return page.inner_text("body")
+            finally:
+                page.close()
+    except Exception:
+        # Any failure here (no listener, navigation timeout, detached
+        # target, ...) just means "no fallback available" — the static
+        # result still stands, so this must never raise.
+        return None
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -113,6 +153,7 @@ def check(url, claim):
             "status_code": None,
             "score": None,
             "detail": body_or_error,
+            "rendered": False,
         }
 
     if status >= 400:
@@ -122,17 +163,29 @@ def check(url, claim):
             "status_code": status,
             "score": None,
             "detail": f"HTTP {status}",
+            "rendered": False,
         }
 
     page_text = html_to_text(body_or_error)
+    rendered = False
+    if len(normalize(page_text)) < RENDER_FALLBACK_MIN_CHARS:
+        rendered_text = render_fetch(url)
+        if rendered_text and len(normalize(rendered_text)) > len(normalize(page_text)):
+            page_text = rendered_text
+            rendered = True
+
     score = overlap_score(claim, page_text)
     verdict = "matches" if score >= MATCH_THRESHOLD else "no_match"
+    detail = f"{len(page_text)} chars of extracted text"
+    if rendered:
+        detail += " (via headless-browser render fallback)"
     return {
         "url": url,
         "verdict": verdict,
         "status_code": status,
         "score": round(score, 3),
-        "detail": f"{len(page_text)} chars of extracted text",
+        "detail": detail,
+        "rendered": rendered,
     }
 
 
@@ -150,6 +203,7 @@ def main():
     print(f"status:   {result['status_code']}")
     print(f"score:    {result['score']}")
     print(f"detail:   {result['detail']}")
+    print(f"rendered: {result['rendered']}")
 
     sys.exit(0 if result["verdict"] == "matches" else 1)
 

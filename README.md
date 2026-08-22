@@ -30,12 +30,21 @@ python3 checker.py <url> "<claim text>"
    reported immediately (`dead` / `unreachable`) — no point checking content
    a page doesn't have.
 2. If the page loads, extracts its visible text (stdlib `html.parser`, no
-   scraping dependencies) and checks how much of the claim's substance
-   (measured as 3-character overlapping n-grams, since Chinese text has no
-   whitespace to split on and no word-segmentation library is installed
-   here) actually shows up in the page.
-3. Reports one of: `matches`, `no_match`, `dead`, `unreachable`, plus the
-   raw overlap score so you can judge the threshold yourself.
+   scraping dependencies). If that text is suspiciously sparse (under
+   `RENDER_FALLBACK_MIN_CHARS`, a sign the real content only exists after
+   client-side JavaScript runs), it tries one optional fallback: render the
+   page in an already-running, CDP-reachable Chromium (via `playwright`,
+   default `http://localhost:9222`, override with `CITATION_CHECKER_CDP_URL`)
+   and use that fully-rendered text instead. This is a soft dependency —
+   if `playwright` isn't installed or nothing answers on the CDP endpoint,
+   it silently falls back to the static-fetch text, same as before.
+3. Checks how much of the claim's substance (measured as 3-character
+   overlapping n-grams, since Chinese text has no whitespace to split on
+   and no word-segmentation library is installed here) actually shows up
+   in the extracted text.
+4. Reports one of: `matches`, `no_match`, `dead`, `unreachable`, plus the
+   raw overlap score so you can judge the threshold yourself, and whether
+   the render fallback fired (`rendered: true/false`).
 
 Exit code is 0 only on `matches`, so it's usable as a pass/fail check in a
 script.
@@ -56,10 +65,11 @@ script.
   or embeddings for scoring is the obvious next step — the `fetch` /
   `html_to_text` / `overlap_score` boundary in `checker.py` is split so that
   scoring can be replaced without touching the network code.
-- Only tested against plain server-rendered HTML pages so far (Wikipedia).
-  Sites that render their article body via client-side JavaScript will come
-  back with an empty or near-empty text extraction and a false `no_match` —
-  this tool does not run a browser.
+- The render fallback needs something already listening on the CDP endpoint
+  (this tool never launches a browser of its own). Without `playwright`
+  installed and a reachable Chromium, JS-rendered pages still fall back to
+  the sparse static-fetch text and can score a false `no_match` — same as
+  before this fallback existed.
 - **Character n-gram overlap only works when the claim and the page are in
   the same language.** Confirmed in real use: checking an English-language
   claim against an English source works, but checking the *same* claim's
@@ -80,5 +90,8 @@ which a mock can't tell you). Run it with:
 ./test.sh
 ```
 
-It checks all four verdict paths: a real match, a 404, a live-but-unrelated
-page, and an unresolvable domain.
+It checks all five verdict paths: a real match, a 404, a live-but-unrelated
+page, an unresolvable domain, and a JS-rendered page that only passes via
+the render fallback (this last one needs a reachable CDP browser — see
+"Limitations" above — and is expected to fail with `no_match` rather than
+crash if one isn't available).
