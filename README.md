@@ -60,6 +60,15 @@ script.
   Sites that render their article body via client-side JavaScript will come
   back with an empty or near-empty text extraction and a false `no_match` —
   this tool does not run a browser.
+- **Character n-gram overlap only works when the claim and the page are in
+  the same language.** Confirmed in real use: checking an English-language
+  claim against an English source works, but checking the *same* claim's
+  Chinese paraphrase against that English source reliably scores `no_match`
+  even though the source genuinely supports the claim — there's no shared
+  substring to overlap on across scripts. If you're fact-checking a
+  cross-language claim, treat a `no_match` against a foreign-language
+  source as inconclusive, not as "source doesn't support this," and confirm
+  by reading the source yourself.
 
 ## Testing
 
